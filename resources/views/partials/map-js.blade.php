@@ -299,7 +299,9 @@ var g5_x_5_grid = '';
                 width: size.x,
                 layers: layer.wmsParams.layers,
                 query_layers: layer.wmsParams.layers,
-                info_format: 'application/json'
+                info_format: 'application/json',
+                cql_filter: layer.wmsParams.cql_filter  // <-- ADD THIS LINE
+
             };
 
         params[params.version === '1.3.0' ? 'i' : 'x'] = parseInt(point.x);
@@ -563,12 +565,23 @@ var g5_x_5_grid = '';
         }
         callLayers(inBa)
 
+        // Re-trigger the currently selected layer radio button
+    var selectedLayer = $('input[name="select_layer"]:checked').val();
+    if (selectedLayer) {
+        selectLayer(selectedLayer);
+    }
+
     }
 
     function setCycle(param){
         var inBa = $('#search_ba').val() ??'';
         cycle = param
         callLayers(inBa)
+
+        var selectedLayer = $('input[name="select_layer"]:checked').val();
+    if (selectedLayer) {
+        selectLayer(selectedLayer);
+    }
     }
 
     function  resetMapFilters() {
