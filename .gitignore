@@ -40,3 +40,6 @@ yarn-error.log
 *.xlsx
 *.pdf
 
+
+# *.xlsx is ignored above; this QR template has to ship with the code.
+!/public/assets/excel-template/TIANG KL PUSAT QR.xlsx

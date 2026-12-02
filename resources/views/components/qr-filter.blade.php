@@ -101,6 +101,24 @@
                     </div>
                 @endisset
 
+                    {{-- SUBSTATION (pages that pass $substations: SAVR / Tiang) --}}
+                    @isset($substations)
+                    <div class=" col-md-2">
+                        <label for="qr_substation">Substation : </label>
+                        @if (count($substations) > 0)
+                            <select name="substation" id="qr_substation" class="form-input form-control">
+                                <option value="">All</option>
+                                @foreach ($substations as $substation)
+                                    <option value="{{ $substation }}">{{ $substation }}</option>
+                                @endforeach
+                            </select>
+                        @else
+                            <input type="text" name="substation" id="qr_substation" class="form-control"
+                                placeholder="All (type the full name)">
+                        @endif
+                    </div>
+                    @endisset
+
                     @isset($url)
                     <div class="col-md-1 pt-2 ">
 

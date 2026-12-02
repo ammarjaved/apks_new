@@ -12,6 +12,7 @@ use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use App\Models\WorkPackage;
+use App\Services\TiangKLPusatQrExport;
 
 class TiangExcelController extends Controller
 {
@@ -36,7 +37,11 @@ class TiangExcelController extends Controller
                 $result = $result->join('tbl_savr_geom as g', 'tbl_savr.geom_id', '=', 'g.id');
                 $workPackageGeom = WorkPackage::where('id', $req->workPackages)->value('geom');
                 $result = $result->whereRaw('ST_Within(g.geom, ?)', [$workPackageGeom]);
+                // Only the pole's own columns: without this the join's g.id
+                // replaces the pole id on every row.
+                $result = $result->select('tbl_savr.*');
             }
+            $result = $this->filterBySubstation($result, $req);
 
             $queryStart = microtime(true);
             $res = $result->whereNotNull('review_date')->orderBy('fp_name')->get();
@@ -80,6 +85,7 @@ class TiangExcelController extends Controller
                 $workPackageGeom = WorkPackage::where('id', $req->workPackages)->value('geom');
                 $query = $query->whereRaw('ST_Within(g.geom, ?)', [$workPackageGeom]);
             }
+            $query = $this->filterBySubstation($query, $req);
 
             $roadStatistics = $query->groupBy('fp_road')->get();
             Log::info('Road statistics calculated', ['count' => $roadStatistics->count()]);
@@ -117,7 +123,7 @@ class TiangExcelController extends Controller
 
             if ($ba == 'KUALA LUMPUR PUSAT') {
                 Log::info('Generating KLP Excel', ['total_time' => round(microtime(true) - $startTime, 2) . 's']);
-                return $this->generateTiangKLPExcel($roadStatistics, $res, $ba, $defectsImg, $req, $repairDates, $reviewDatesByGeomCycle);
+                return $this->generateTiangKLPusatQr($roadStatistics, $res, $ba, $req, $repairDates, $reviewDatesByGeomCycle);
             }
 
             Log::info('Generating Standard Excel', ['total_time' => round(microtime(true) - $startTime, 2) . 's']);
@@ -126,6 +132,97 @@ class TiangExcelController extends Controller
         } catch (\Throwable $th) {
             Log::error('Excel Generation Error: ' . $th->getMessage(), ['trace' => $th->getTraceAsString()]);
             return redirect()->back()->with('failed', 'Request Failed: ' . $th->getMessage());
+        }
+    }
+
+    /**
+     * Substation filter of the QR form: only the poles fed from one Nama
+     * Pencawang (tbl_savr.fp_name). The name is typed by surveyors, so it is
+     * compared ignoring case and surrounding spaces.
+     */
+    private function filterBySubstation($query, Request $req)
+    {
+        if ($req->filled('substation')) {
+            $query->whereRaw('upper(btrim(tbl_savr.fp_name)) = ?', [mb_strtoupper(trim($req->substation))]);
+        }
+
+        return $query;
+    }
+
+    /**
+     * KUALA LUMPUR PUSAT QR on the client's ENGR-750-44 workbook
+     * (QR01 Daftar Aset, QR02 Pelan Senggaraan, QR03 Kejanggalan).
+     * The column mapping lives in App\Services\TiangKLPusatQrExport.
+     */
+    private function generateTiangKLPusatQr($roadStatistics, $res, $ba, Request $req, $repairDates, $reviewDatesByGeomCycle)
+    {
+        $repairByPole = [];
+        foreach ($repairDates as $savrId => $dates) {
+            foreach ($dates as $dateRec) {
+                $repairByPole[$savrId][$dateRec->name] = $dateRec->date;
+            }
+        }
+
+        $export = new TiangKLPusatQrExport(public_path('assets/excel-template/TIANG KL PUSAT QR.xlsx'));
+        $spreadsheet = $export->build($roadStatistics, $res, [
+            'ba' => $ba,
+            'contractor' => 'AEROSYNERGY SOLUTIONS',
+            'cycle' => $req->filled('cycle') && is_numeric($req->cycle) ? (int) $req->cycle : 1,
+            'from_date' => $req->from_date,
+            'to_date' => $req->to_date,
+            'kawasan' => $this->kawasanByPole($res, $ba, $req),
+            'cycle_dates' => $reviewDatesByGeomCycle,
+            'repair_dates' => $repairByPole,
+        ]);
+
+        $filename = 'qr-tiang-talian-klp-' . time() . '.xlsx';
+        $filePath = public_path('assets/updated-excels/') . $filename;
+        $export->save($spreadsheet, $filePath);
+
+        return response()->download($filePath)->deleteFileAfterSend(true);
+    }
+
+    /**
+     * "Taman / Kawasan" of each pole: the work package the pole stands in.
+     *
+     * With a work package picked in the filter every pole is in that package.
+     * Otherwise each pole is matched to the BA's packages by location. A failure
+     * here only leaves the column empty; it must not stop the QR.
+     */
+    private function kawasanByPole($res, $ba, Request $req): array
+    {
+        try {
+            $ids = $res->pluck('id')->all();
+            if (empty($ids)) {
+                return [];
+            }
+
+            if ($req->filled('workPackages')) {
+                $name = WorkPackage::where('id', $req->workPackages)->value('package_name');
+                return $name ? array_fill_keys($ids, $name) : [];
+            }
+
+            $names = [];
+            foreach (array_chunk($ids, 5000) as $chunk) {
+                $rows = DB::table('tbl_savr as s')
+                    ->join('tbl_savr_geom as g', 's.geom_id', '=', 'g.id')
+                    ->join('tbl_workpackage as wp', function ($join) {
+                        $join->whereRaw('ST_Within(g.geom, wp.geom)');
+                    })
+                    ->where('wp.ba', $ba)
+                    ->whereIn('s.id', $chunk)
+                    ->select('s.id', 'wp.package_name')
+                    ->get();
+                foreach ($rows as $row) {
+                    // A pole on the edge of two packages keeps the first one found.
+                    $names[$row->id] = $names[$row->id] ?? $row->package_name;
+                }
+            }
+
+            return $names;
+        } catch (\Throwable $th) {
+            Log::warning('KLP QR: Taman / Kawasan lookup failed, column left empty: ' . $th->getMessage());
+            return [];
         }
     }
 

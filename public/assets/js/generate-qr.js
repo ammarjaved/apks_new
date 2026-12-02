@@ -300,6 +300,7 @@ function resetIndex(){
     $('#qa_status').val('');
     $('#status').val('');
     $('#cycle').val('');
+    $('#qr_substation').val('');
 
     if(url_split[1]=='ffa'){
         localStorage.removeItem(url_split[1]+"_to");

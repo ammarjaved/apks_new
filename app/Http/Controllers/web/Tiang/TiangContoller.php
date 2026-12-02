@@ -56,7 +56,20 @@ class TiangContoller extends Controller
 
         }
 
-        return view('Tiang.index',[ 'workPackages'=>$workPackages]);
+        // Substation choices of the QR filter: the Nama Pencawang values recorded
+        // on this BA's poles. A user with no BA gets a free-text box instead.
+        $substations = collect();
+        if (Auth::user()->ba != '') {
+            $substations = Tiang::where('ba', Auth::user()->ba)
+                ->whereNotNull('fp_name')
+                ->where('fp_name', '!=', '')
+                ->selectRaw('btrim(fp_name) as fp_name')
+                ->distinct()
+                ->orderBy('fp_name')
+                ->pluck('fp_name');
+        }
+
+        return view('Tiang.index',[ 'workPackages'=>$workPackages, 'substations'=>$substations]);
     }
 
     /**
