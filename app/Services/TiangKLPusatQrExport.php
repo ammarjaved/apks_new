@@ -135,7 +135,9 @@ class TiangKLPusatQrExport
      *                        cycle         the cycle the poles belong to (1..)
      *                        from_date,
      *                        to_date       the filter's date range, if any
-     *                        kawasan       [pole id => Taman / Kawasan name]
+     *                        kawasan       [pole id => Taman / Kawasan name], used
+     *                                      only where the pencawang name does not
+     *                                      carry the estate (see resolveKawasan)
      *                        cycle_dates   ["{geom_id}_{cycle}" => date] for the
      *                                      earlier cycles of the same poles
      *                        repair_dates  [pole id => [defect name => date]]
@@ -150,7 +152,7 @@ class TiangKLPusatQrExport
 
         $poles = $this->toList($poles);
         $roads = $this->toList($roads);
-        $kawasanByPole = $meta['kawasan'] ?? [];
+        $kawasanByPole = $this->resolveKawasan($poles, $meta['kawasan'] ?? []);
         $roadIndex = $this->indexPolesByRoad($poles, $kawasanByPole);
 
         $this->fillMain($spreadsheet->getSheetByName(self::SHEET_MAIN), $poles, $kawasanByPole);
@@ -578,6 +580,97 @@ class TiangKLPusatQrExport
                 ->getNumberFormat()
                 ->setFormatCode(self::DATE_FORMAT);
         }
+    }
+
+    // ─── Taman / Kawasan ────────────────────────────────────────────────────
+
+    /**
+     * Words that open an estate name, and the ones that open a street. Used to
+     * cut the estate out of a pencawang name — see `kawasanFromFpName`.
+     *
+     * DESA is deliberately not an estate word: on its own it is nearly always
+     * part of a street ("JALAN DESA RIA 1"), and the estates that carry it are
+     * caught by TAMAN anyway ("TAMAN DANAU DESA").
+     */
+    private const ESTATE_WORDS = 'TAMAN|TMN|KAMPUNG|KAMPONG|KG|KPG|BANDAR|BDR|PANGSAPURI|PPR|FLAT|SEKSYEN|SEKSEN|PERUMAHAN|PERINDUSTRIAN';
+    private const STREET_WORDS = 'JALAN|JLN|JL|LORONG|LRG|PERSIARAN|PSN|LEBUH(?:RAYA)?|SIMPANG|LINGKUNGAN|LINKUNGAN';
+
+    /** Pencawang / feeder pillar type, at the front of the name. */
+    private const SUPPLY_PREFIX = '#^(P\s*[/.]?\s*E|PE|PPU|PMU|SSU|[SMLH]?FP|FP)\b[\s.:-]*#u';
+
+    /**
+     * Taman / Kawasan for each pole: [pole id => name].
+     *
+     * The survey has no field for the estate, so it is read out of the pencawang
+     * name, which is where the client's own workbook has it — "P/E TAMAN DESA
+     * JALAN DESA BAKTI" stands in Taman Desa, and a pencawang named after a
+     * building ("P/E MASJID ABD RAHMAN") gives that building. A name that is only
+     * a street carries no estate, and those poles fall back to `$supplied`, the
+     * work package they stand in.
+     */
+    private function resolveKawasan(array $poles, $supplied): array
+    {
+        $supplied = is_array($supplied) ? $supplied : (array) $supplied;
+        $names = [];
+        $cache = [];
+        foreach ($poles as $pole) {
+            $id = $pole->id ?? null;
+            if ($id === null) {
+                continue;
+            }
+            $fpName = (string) ($pole->fp_name ?? '');
+            if (!array_key_exists($fpName, $cache)) {
+                // One pencawang feeds many poles; work each name out once.
+                $cache[$fpName] = $this->kawasanFromFpName($fpName);
+            }
+            $name = $cache[$fpName] ?? ($supplied[$id] ?? null);
+            if ($name !== null && $name !== '') {
+                $names[$id] = $name;
+            }
+        }
+
+        return $names;
+    }
+
+    /**
+     * The estate inside one pencawang / feeder pillar name, or null when the
+     * name holds only a street.
+     *
+     * Written upper case, and TMN / KG / BDR spelled out, so one estate does not
+     * appear under two spellings on the sheet.
+     */
+    private function kawasanFromFpName(?string $name): ?string
+    {
+        $text = preg_replace('/[\s\x{00A0}]+/u', ' ', mb_strtoupper(trim((string) $name)));
+        if ($text === '') {
+            return null;
+        }
+        $text = trim(preg_replace(self::SUPPLY_PREFIX, '', $text, 1), ' .,-:');
+        if ($text === '') {
+            return null;
+        }
+
+        if (preg_match('/\b(?:' . self::ESTATE_WORDS . ')\b.*$/u', $text, $match, PREG_OFFSET_CAPTURE)) {
+            // From the estate word to the end, stopping at a street that follows
+            // it ("TAMAN SHANGHAI JALAN PISANG" is in Taman Shanghai).
+            $part = substr($text, $match[0][1]);
+            $part = preg_split('/\s*\b(?:' . self::STREET_WORDS . ')\b/u', $part)[0];
+        } else {
+            // No estate word: whatever stands before the street is the building
+            // the pencawang is named after. A bare number is not a place.
+            $part = preg_split('/\s*\b(?:' . self::STREET_WORDS . ')\b/u', $text)[0];
+            $part = preg_replace('/^(?:NO\.?\s*)?[0-9][0-9\/.-]*\s*/u', '', $part, 1);
+            if (mb_strlen(trim($part)) < 4) {
+                return null;
+            }
+        }
+
+        $part = trim(preg_replace('/\s+/', ' ', $part), ' .,-:');
+        $part = preg_replace('/\b(?:TMN|TM)\b/u', 'TAMAN', $part);
+        $part = preg_replace('/\b(?:KG|KPG|KAMPONG)\b/u', 'KAMPUNG', $part);
+        $part = preg_replace('/\bBDR\b/u', 'BANDAR', $part);
+
+        return $part === '' ? null : $part;
     }
 
     // ─── Value helpers ──────────────────────────────────────────────────────
