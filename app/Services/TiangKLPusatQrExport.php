@@ -47,6 +47,17 @@ class TiangKLPusatQrExport
         self::SHEET_QR03 => 12,
     ];
 
+    /**
+     * "ID SAVR" — the column added to the right of the client's own columns on
+     * the two per-pole sheets, holding the id the web app shows for the record.
+     * It sits outside the print area, so the printed form is the delivered one.
+     * The road sheets have no such column: a line there is a whole road.
+     */
+    private const ID_COLUMN = [
+        self::SHEET_MAIN => 'AM',
+        self::SHEET_QR03 => 'AQ',
+    ];
+
     /** RINGKASAN lists dates on rows 11-40; row 41 is JUMLAH. */
     private const SUMMARY_FIRST_ROW = 11;
     private const SUMMARY_SLOTS = 30;
@@ -220,6 +231,7 @@ class TiangKLPusatQrExport
                 $this->number($sheet, 'AK', $row, 1);
             }
             $this->text($sheet, 'AL', $row, $this->defectNotes($pole));
+            $this->text($sheet, self::ID_COLUMN[self::SHEET_MAIN], $row, $this->savrId($pole));
             $row++;
         }
 
@@ -366,6 +378,7 @@ class TiangKLPusatQrExport
             $hasRepairDate = $hasRepairDate || $this->dayKey($done) !== null;
 
             $this->text($sheet, 'AP', $row, $this->catitan($pole, $defects));
+            $this->text($sheet, self::ID_COLUMN[self::SHEET_QR03], $row, $this->savrId($pole));
             $row++;
         }
 
@@ -608,6 +621,17 @@ class TiangKLPusatQrExport
         $time = strtotime((string) $value);
 
         return $time === false ? null : date('Y-m-d', $time);
+    }
+
+    /**
+     * The record's id as the web app spells it ("SAVR-123"), so a line on the
+     * sheet can be looked up in the SAVR table without translating anything.
+     */
+    private function savrId($pole): ?string
+    {
+        $id = $pole->id ?? null;
+
+        return ($id === null || $id === '') ? null : 'SAVR-' . $id;
     }
 
     private function roadKey($road): string
